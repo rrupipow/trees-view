@@ -11,4 +11,6 @@ add_executable(all_trees_ui main.cpp
         splay.cpp
         splay.h
         red_black.cpp
-        red_black.h)
+        red_black.h
+        b.cpp
+        b.h)
