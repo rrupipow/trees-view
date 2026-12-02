@@ -14,6 +14,13 @@ namespace {
         float zoom = 1.0f;
         ImVec2 pan = ImVec2(0.0f, 0.0f);
 
+        // Границы последней автоматически вписанной раскладки.
+        bool hasFittedLayout = false;
+        float fittedMinX = 0.0f;
+        float fittedMaxX = 0.0f;
+        float fittedMinY = 0.0f;
+        float fittedMaxY = 0.0f;
+
         // Состояние анимации удаления. Координаты хранятся в координатах дерева,
         // поэтому анимация сохраняет совместимость с масштабированием и панорамой.
         bool deletionActive = false;
@@ -31,7 +38,7 @@ namespace {
     constexpr float NODE_GAP = 32.0f;
     constexpr float LEVEL_HEIGHT = 115.0f;
 
-    constexpr float MIN_ZOOM = 0.3f;
+    constexpr float MIN_ZOOM = 0.05f;
     constexpr float MAX_ZOOM = 2.5f;
 
     const ImU32 TEXT_COLOR = IM_COL32(245, 245, 245, 255);
@@ -64,75 +71,191 @@ namespace {
         Node* root, std::vector<TreeVisualizer::VisualNode>& nodes, std::vector<std::pair<int, int> >& edges,
         GetLeft getLeft, GetRight getRight, GetValue getValue, GetColor getColor, GetPriority getPriority,
         bool isTreap) {
-        std::unordered_set<Node*> visited;
-        std::unordered_map<Node*, int> indices;
+        if (root == nullptr) return;
 
-        float currentX = 0.0f;
-
-        // In-order обход сохраняет порядок ключей слева направо.
-        std::function<void(Node*, int)> dfs = [&](Node* node, int depth) {
-            if (node == nullptr || visited.count(node)) return;
-
-            visited.insert(node);
-
-            dfs(getLeft(node), depth + 1);
-
+        // Для каждого узла заранее вычисляем размеры его поддерева.
+        // halfWidth — безопасная половина ширины поддерева относительно его корня.
+        struct LayoutData {
             TreeVisualizer::VisualNode visual;
-            visual.value = getValue(node);
-            visual.color = getColor(node);
+            Node* left = nullptr;
+            Node* right = nullptr;
+            float halfWidth = 0.0f;
+            float leftOffset = 0.0f;
+            float rightOffset = 0.0f;
+        };
+
+        std::unordered_map<Node*, LayoutData> layout;
+        std::unordered_set<Node*> measuring;
+
+        std::function<float(Node*)> measure = [&](Node* node) ->float {
+            if (node == nullptr) return 0.0f;
+
+            if (layout.count(node)) return layout[node].halfWidth;
+
+            // Защита от некорректной циклической структуры.
+            if (measuring.count(node)) return 0.0f;
+            measuring.insert(node);
+
+            LayoutData data;
+            data.left = getLeft(node);
+            data.right = getRight(node);
+
+            data.visual.value = getValue(node);
+            data.visual.color = getColor(node);
 
             if (isTreap) {
-                visual.priority = getPriority(node);
-                visual.label = std::to_string(visual.value) + "\np:" + std::to_string(visual.priority);
-                visual.square = true;
+                data.visual.priority = getPriority(node);
+                data.visual.label = std::to_string(data.visual.value) + "\np:" + std::to_string(data.visual.priority);
+                data.visual.square = true;
             } else {
-                visual.label = std::to_string(visual.value);
-                visual.circle = true;
+                data.visual.label = std::to_string(data.visual.value);
+                data.visual.circle = true;
             }
 
-            visual.y = static_cast<float>(depth) * LEVEL_HEIGHT;
+            CalculateSize(data.visual);
 
-            CalculateSize(visual);
+            const float ownHalf = data.visual.width * 0.5f;
+            const float leftHalf = measure(data.left);
+            const float rightHalf = measure(data.right);
 
-            visual.x = currentX + visual.width * 0.5f;
-            currentX += visual.width + NODE_GAP;
+            const float leftNodeHalf = data.left ? layout[data.left].visual.width * 0.5f : 0.0f;
+            const float rightNodeHalf = data.right ? layout[data.right].visual.width * 0.5f : 0.0f;
+
+            if (data.left && data.right) {
+                // Оба ребёнка находятся на одном уровне и на одинаковом
+                // расстоянии от родителя: получается равнобедренный треугольник.
+                // Смещение выбирается так, чтобы поддеревья не пересекались.
+                const float separateSubtrees = (leftHalf + rightHalf + NODE_GAP) * 0.5f;
+                const float separateParent = ownHalf + std::max(leftNodeHalf, rightNodeHalf) + NODE_GAP;
+                const float offset = std::max(separateSubtrees, separateParent);
+
+                data.leftOffset = offset;
+                data.rightOffset = offset;
+                data.halfWidth = std::max({ownHalf, offset + leftHalf, offset + rightHalf});
+            } else if (data.left) {
+                // У единственного ребёнка нет треугольника; оставляем его
+                // со стороны левой ветви и сохраняем зазор между узлами.
+                data.leftOffset = ownHalf + leftNodeHalf + NODE_GAP;
+                data.halfWidth = std::max(ownHalf, data.leftOffset + leftHalf);
+            } else if (data.right) {
+                data.rightOffset = ownHalf + rightNodeHalf + NODE_GAP;
+                data.halfWidth = std::max(ownHalf, data.rightOffset + rightHalf);
+            } else {
+                data.halfWidth = ownHalf;
+            }
+
+            measuring.erase(node);
+            layout.emplace(node, std::move(data));
+            return layout[node].halfWidth;
+        };
+
+        measure(root);
+
+        // Ограничиваем отклонение каждого ребра от вертикали диапазоном 20–70°.
+        // Если для непересечения поддеревьев требуется большой горизонтальный
+        // сдвиг, увеличиваем расстояние между уровнями, а не раздвигаем дерево
+        // бесконтрольно по горизонтали.
+        constexpr float MIN_BRANCH_ANGLE = 20.0f;
+        constexpr float MAX_BRANCH_ANGLE = 70.0f;
+        constexpr float PI = 3.14159265358979323846f;
+        const float minSlope = std::tan(MIN_BRANCH_ANGLE * PI / 180.0f);
+        const float maxSlope = std::tan(MAX_BRANCH_ANGLE * PI / 180.0f);
+
+        float levelHeight = LEVEL_HEIGHT;
+
+        // Пересчитываем ширины и смещения снизу вверх. Минимальный dx
+        // обеспечивает угол не меньше 20 градусов.
+        std::function<float(Node*, float)> recalculate = [&](Node* node, float minOffset) ->float {
+            if (node == nullptr || !layout.count(node)) return 0.0f;
+
+            LayoutData& data = layout[node];
+            const float leftHalf = recalculate(data.left, minOffset);
+            const float rightHalf = recalculate(data.right, minOffset);
+
+            const float ownHalf = data.visual.width * 0.5f;
+            const float leftNodeHalf = data.left ? layout[data.left].visual.width * 0.5f : 0.0f;
+            const float rightNodeHalf = data.right ? layout[data.right].visual.width * 0.5f : 0.0f;
+
+            data.leftOffset = 0.0f;
+            data.rightOffset = 0.0f;
+
+            if (data.left && data.right) {
+                const float separateSubtrees = (leftHalf + rightHalf + NODE_GAP) * 0.5f;
+                const float separateParent = ownHalf + std::max(leftNodeHalf, rightNodeHalf) + NODE_GAP;
+                const float offset = std::max({separateSubtrees, separateParent, minOffset});
+
+                data.leftOffset = offset;
+                data.rightOffset = offset;
+                data.halfWidth = std::max({ownHalf, offset + leftHalf, offset + rightHalf});
+            } else if (data.left) {
+                data.leftOffset = std::max(ownHalf + leftNodeHalf + NODE_GAP, minOffset);
+                data.halfWidth = std::max(ownHalf, data.leftOffset + leftHalf);
+            } else if (data.right) {
+                data.rightOffset = std::max(ownHalf + rightNodeHalf + NODE_GAP, minOffset);
+                data.halfWidth = std::max(ownHalf, data.rightOffset + rightHalf);
+            } else {
+                data.halfWidth = ownHalf;
+            }
+
+            return data.halfWidth;
+        };
+
+        // Ищем такую высоту уровня, при которой даже самое широкое ребро
+        // отклоняется от вертикали не более чем на 70 градусов.
+        for (int iteration = 0; iteration < 64; ++iteration) {
+            const float minOffset = minSlope * levelHeight;
+            recalculate(root, minOffset);
+
+            float maxOffset = 0.0f;
+            for (const auto& [node, data]: layout) {
+                (void) node;
+                maxOffset = std::max(maxOffset, data.leftOffset);
+                maxOffset = std::max(maxOffset, data.rightOffset);
+            }
+
+            const float requiredHeight = std::max(LEVEL_HEIGHT, maxOffset / maxSlope);
+
+            if (std::abs(requiredHeight - levelHeight) < 0.1f) {
+                levelHeight = requiredHeight;
+                break;
+            }
+            levelHeight = requiredHeight;
+        }
+
+        // Финальный пересчёт с окончательной высотой уровня.
+        recalculate(root, minSlope * levelHeight);
+
+        std::unordered_map<Node*, int> indices;
+        std::unordered_set<Node*> placed;
+
+        // При двух детях горизонтальные смещения равны, поэтому рёбра
+        // образуют равнобедренный треугольник. Все узлы уровня имеют одинаковый y.
+        std::function<void(Node*, float, int)> place = [&](Node* node, float x, int depth) {
+            if (node == nullptr || !layout.count(node) || placed.count(node)) return;
+
+            placed.insert(node);
+            LayoutData& data = layout[node];
+
+            TreeVisualizer::VisualNode visual = data.visual;
+            visual.x = x;
+            visual.y = static_cast<float>(depth) * levelHeight;
 
             const int index = static_cast<int>(nodes.size());
-            nodes.push_back(visual);
+            nodes.push_back(std::move(visual));
             indices[node] = index;
 
-            dfs(getRight(node), depth + 1);
+            if (data.left) place(data.left, x - data.leftOffset, depth + 1);
+            if (data.right) place(data.right, x + data.rightOffset, depth + 1);
         };
 
-        dfs(root, 0);
+        place(root, 0.0f, 0);
 
-        // Создаём связи после того, как индексы всех узлов известны.
-        std::function<void(Node*)> makeEdges = [&](Node* node) {
-            if (node == nullptr || !visited.count(node)) return;
+        // Создаём рёбра после размещения всех узлов.
+        for (const auto& [node, parentIndex]: indices) {
+            const LayoutData& data = layout[node];
 
-            const int parentIndex = indices[node];
-
-            Node* left = getLeft(node);
-            Node* right = getRight(node);
-
-            if (left != nullptr && indices.count(left)) {
-                edges.emplace_back(parentIndex, indices[left]);
-                makeEdges(left);
-            }
-
-            if (right != nullptr && indices.count(right)) {
-                edges.emplace_back(parentIndex, indices[right]);
-                makeEdges(right);
-            }
-        };
-
-        makeEdges(root);
-
-        // Центрируем дерево относительно начала координат холста.
-        if (!nodes.empty()) {
-            const float totalWidth = currentX - NODE_GAP;
-
-            for (auto& node: nodes) node.x -= totalWidth * 0.5f;
+            if (data.left && indices.count(data.left)) edges.emplace_back(parentIndex, indices[data.left]);
+            if (data.right && indices.count(data.right)) edges.emplace_back(parentIndex, indices[data.right]);
         }
     }
 } // namespace
@@ -184,50 +307,82 @@ void TreeVisualizer::DrawNodes(
     const bool drawFallingNode = state.deletionActive;
     const float easedProgress = animationProgress * animationProgress * (3.0f - 2.0f * animationProgress);
 
-    // Холст занимает всё доступное пространство родительского окна.
+    // Область дерева — отдельное дочернее окно ImGui с настоящими
+    // горизонтальной и вертикальной полосами прокрутки.
     const ImVec2 available = ImGui::GetContentRegionAvail();
-    const float canvasWidth = std::max(1.0f, available.x);
     const float canvasHeight = std::max(120.0f, available.y - 28.0f);
-    const ImVec2 canvasSize(canvasWidth, canvasHeight);
+    const std::string childId = std::string(id) + "_scroll_area";
+    ImGui::BeginChild(childId.c_str(), ImVec2(0.0f, canvasHeight), true, ImGuiWindowFlags_HorizontalScrollbar);
 
-    ImGui::InvisibleButton(id, canvasSize);
+    const ImVec2 viewportSize = ImGui::GetContentRegionAvail();
+    const bool hovered = ImGui::IsWindowHovered();
 
-    const ImVec2 canvasPos = ImGui::GetItemRectMin();
-    const bool hovered = ImGui::IsItemHovered();
-    ImDrawList* draw = ImGui::GetWindowDrawList();
-
-    // Масштабирование колёсиком относительно положения курсора.
-    if (hovered) {
-        const float wheel = ImGui::GetIO().MouseWheel;
-
-        if (wheel != 0.0f) {
-            const float oldZoom = state.zoom;
-            state.zoom *= (wheel > 0.0f) ? 1.1f : 0.9f;
-            state.zoom = std::clamp(state.zoom, MIN_ZOOM, MAX_ZOOM);
-
-            const ImVec2 mouse = ImGui::GetIO().MousePos;
-            const float ratio = state.zoom / oldZoom;
-            const float originX = canvasPos.x + canvasWidth * 0.5f;
-            const float originY = canvasPos.y + 60.0f;
-
-            state.pan.x = mouse.x - originX - (mouse.x - originX - state.pan.x) * ratio;
-            state.pan.y = mouse.y - originY - (mouse.y - originY - state.pan.y) * ratio;
-        }
-
-        // Перемещение средней кнопкой мыши.
-        if (ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
-            const ImVec2 delta = ImGui::GetIO().MouseDelta;
-            state.pan.x += delta.x;
-            state.pan.y += delta.y;
+    // Находим реальные границы дерева в координатах раскладки.
+    float minX = 0.0f;
+    float maxX = 0.0f;
+    float minY = 0.0f;
+    float maxY = 0.0f;
+    if (!animatedNodes.empty()) {
+        minX = maxX = animatedNodes.front().x;
+        minY = maxY = animatedNodes.front().y;
+        for (const VisualNode& node: animatedNodes) {
+            minX = std::min(minX, node.x - node.width * 0.5f);
+            maxX = std::max(maxX, node.x + node.width * 0.5f);
+            minY = std::min(minY, node.y - node.height * 0.5f);
+            maxY = std::max(maxY, node.y + node.height * 0.5f);
         }
     }
 
+    constexpr float CONTENT_PADDING = 100.0f;
+    const float treeWidth = std::max(1.0f, maxX - minX);
+    const float treeHeight = std::max(1.0f, maxY - minY);
+
+    // Размер невидимого содержимого больше окна просмотра, когда дерево
+    // не помещается. ImGui автоматически показывает нужные полосы прокрутки.
+    const float contentWidth = std::max(viewportSize.x, treeWidth * state.zoom + CONTENT_PADDING * 2.0f);
+    const float contentHeight = std::max(viewportSize.y, treeHeight * state.zoom + CONTENT_PADDING * 2.0f);
+
+    const ImVec2 contentStart = ImGui::GetCursorScreenPos();
+    ImGui::InvisibleButton("tree_canvas", ImVec2(contentWidth, contentHeight));
+    ImDrawList* draw = ImGui::GetWindowDrawList();
+
+    // Начало координат сдвигается так, чтобы дерево имело отступы,
+    // а его полная область оставалась доступной через полосы прокрутки.
+    const float extraX = std::max(0.0f, (contentWidth - treeWidth * state.zoom) * 0.5f);
+    const float extraY = std::max(0.0f, (contentHeight - treeHeight * state.zoom) * 0.5f);
+
+    // Масштабирование — Ctrl + колесо. Обычное колесо прокручивает
+    // содержимое по вертикали, Shift + колесо — по горизонтали (ImGui).
+    if (hovered && ImGui::GetIO().KeyCtrl) {
+        const float wheel = ImGui::GetIO().MouseWheel;
+        if (wheel != 0.0f) {
+            const float oldZoom = state.zoom;
+            state.zoom = std::clamp(state.zoom * ((wheel > 0.0f) ? 1.1f : 0.9f), MIN_ZOOM, MAX_ZOOM);
+            // Сохраняем точку под курсором при изменении масштаба.
+            const ImVec2 mouse = ImGui::GetIO().MousePos;
+            const float ratio = state.zoom / oldZoom;
+            const float localX = mouse.x - contentStart.x;
+            const float localY = mouse.y - contentStart.y;
+            ImGui::SetScrollX(ImGui::GetScrollX() * ratio + localX * (ratio - 1.0f));
+            ImGui::SetScrollY(ImGui::GetScrollY() * ratio + localY * (ratio - 1.0f));
+        }
+    }
+
+    // Средняя кнопка мыши — дополнительное перемещение содержимого.
+    if (hovered && ImGui::IsMouseDragging(ImGuiMouseButton_Middle)) {
+        const ImVec2 delta = ImGui::GetIO().MouseDelta;
+        ImGui::SetScrollX(std::max(0.0f, ImGui::GetScrollX() - delta.x));
+        ImGui::SetScrollY(std::max(0.0f, ImGui::GetScrollY() - delta.y));
+    }
+
     auto screenPosition = [&](float x, float y) {
-        return ImVec2(canvasPos.x + canvasWidth * 0.5f + state.pan.x + x * state.zoom,
-                      canvasPos.y + 60.0f + state.pan.y + y * state.zoom);
+        return ImVec2(contentStart.x + extraX + (x - minX) * state.zoom,
+                      contentStart.y + extraY + (y - minY) * state.zoom);
     };
 
-    draw->PushClipRect(canvasPos, ImVec2(canvasPos.x + canvasWidth, canvasPos.y + canvasHeight), true);
+    const ImVec2 clipMin = draw->GetClipRectMin();
+    const ImVec2 clipMax = draw->GetClipRectMax();
+    draw->PushClipRect(clipMin, clipMax, true);
 
     // --------------------------------------------------------
     // РЁБРА
@@ -440,8 +595,10 @@ void TreeVisualizer::DrawNodes(
 
     if (clicked && callback) callback(clickedValue);
 
-    ImGui::SetCursorScreenPos(ImVec2(canvasPos.x, canvasPos.y + canvasHeight + 5.0f));
-    ImGui::TextDisabled("Zoom: %.0f%% | Wheel: zoom | Middle mouse: move | Click node: delete", state.zoom * 100.0f);
+    ImGui::EndChild();
+    ImGui::TextDisabled(
+        "Zoom: %.0f%% | Wheel: vertical scroll | Shift + wheel: horizontal scroll | Ctrl + wheel: zoom | Click node: delete",
+        state.zoom * 100.0f);
 }
 
 // ============================================================
