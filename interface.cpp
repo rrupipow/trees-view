@@ -1,4 +1,3 @@
-
 #include "interface.h"
 #include "tree_visualizer.h"
 
@@ -29,6 +28,7 @@ void Interface::Remove(int value) {
     splayTree.remove(value);
     treapTree.deletev(value);
     bTree.remove(value);
+
 }
 
 void Interface::Clear() {
@@ -70,10 +70,7 @@ void Interface::DrawControls() {
 void Interface::DrawStatistics() {
     ImGui::Separator();
 
-    ImGui::Text(
-        "Elements: %d",
-        static_cast<int>(values.size())
-    );
+    ImGui::Text("Elements: %d", static_cast<int>(values.size()));
 
     ImGui::SameLine();
 
@@ -94,18 +91,9 @@ void Interface::DrawTabs() {
             ImGui::Text("Self-balancing binary search tree");
             ImGui::Separator();
 
-            ImGui::BeginChild(
-                "AVLCanvas",
-                ImVec2(0, 0),
-                true,
-                ImGuiWindowFlags_None
-            );
+            ImGui::BeginChild("AVLCanvas", ImVec2(0, 0), true, ImGuiWindowFlags_None);
 
-            TreeVisualizer::Draw(
-                avlTree,
-                "AVLView",
-                removeClicked
-            );
+            TreeVisualizer::Draw(avlTree, "AVLView", removeClicked);
 
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -118,18 +106,9 @@ void Interface::DrawTabs() {
             ImGui::Text("Red and black node coloring");
             ImGui::Separator();
 
-            ImGui::BeginChild(
-                "RBCanvas",
-                ImVec2(0, 0),
-                true,
-                ImGuiWindowFlags_None
-            );
+            ImGui::BeginChild("RBCanvas", ImVec2(0, 0), true, ImGuiWindowFlags_None);
 
-            TreeVisualizer::Draw(
-                rbTree,
-                "RBView",
-                removeClicked
-            );
+            TreeVisualizer::Draw(rbTree, "RBView", removeClicked);
 
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -141,18 +120,9 @@ void Interface::DrawTabs() {
             ImGui::Text("Splay Tree");
             ImGui::Separator();
 
-            ImGui::BeginChild(
-                "SplayCanvas",
-                ImVec2(0, 0),
-                true,
-                ImGuiWindowFlags_None
-            );
+            ImGui::BeginChild("SplayCanvas", ImVec2(0, 0), true, ImGuiWindowFlags_None);
 
-            TreeVisualizer::Draw(
-                splayTree,
-                "SplayView",
-                removeClicked
-            );
+            TreeVisualizer::Draw(splayTree, "SplayView", removeClicked);
 
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -165,18 +135,9 @@ void Interface::DrawTabs() {
             ImGui::Text("Binary search tree with priorities");
             ImGui::Separator();
 
-            ImGui::BeginChild(
-                "TreapCanvas",
-                ImVec2(0, 0),
-                true,
-                ImGuiWindowFlags_None
-            );
+            ImGui::BeginChild("TreapCanvas", ImVec2(0, 0), true, ImGuiWindowFlags_None);
 
-            TreeVisualizer::Draw(
-                treapTree,
-                "TreapView",
-                removeClicked
-            );
+            TreeVisualizer::Draw(treapTree, "TreapView", removeClicked);
 
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -189,18 +150,9 @@ void Interface::DrawTabs() {
             ImGui::Text("Minimum degree: 2");
             ImGui::Separator();
 
-            ImGui::BeginChild(
-                "BTreeCanvas",
-                ImVec2(0, 0),
-                true,
-                ImGuiWindowFlags_None
-            );
+            ImGui::BeginChild("BTreeCanvas", ImVec2(0, 0), true, ImGuiWindowFlags_None);
 
-            TreeVisualizer::Draw(
-                bTree,
-                "BTreeView",
-                removeClicked
-            );
+            TreeVisualizer::Draw(bTree, "BTreeView", removeClicked);
 
             ImGui::EndChild();
             ImGui::EndTabItem();
@@ -211,10 +163,7 @@ void Interface::DrawTabs() {
 }
 
 void Interface::Draw() {
-    ImGui::SetNextWindowSize(
-        ImVec2(1200, 800),
-        ImGuiCond_FirstUseEver
-    );
+    ImGui::SetNextWindowSize(ImVec2(1200, 800), ImGuiCond_FirstUseEver);
 
     ImGui::Begin("Trees View");
 

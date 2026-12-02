@@ -1,10 +1,10 @@
-//
-// Created by ruslana on 23.11.2026.
-//
-
 #ifndef ALL_TREES_UI_AVL_H
 #define ALL_TREES_UI_AVL_H
+
 #include <algorithm>
+#include <iostream>
+
+class TreeVisualizer;
 
 class avl {
 private:
@@ -14,21 +14,26 @@ private:
         Node* right;
         int h;
 
-        Node(int v) : val(v), left(nullptr), right(nullptr), h(1) {}
+        explicit Node(int v)
+            : val(v), left(nullptr), right(nullptr), h(1) {}
     };
-
-    Node* find(Node* node, int val);
 
     Node* root = nullptr;
 
     int height(Node* node) {
-        if (node == nullptr) return 0;
-        return std::max(height(node->left), height(node->right)) + 1;
+        return node == nullptr ? 0 : node->h;
     }
 
-    int bf(Node* node) { return height(node->left) - height(node->right); }
+    int bf(Node* node) {
+        if (node == nullptr) return 0;
+        return height(node->left) - height(node->right);
+    }
 
-    void update(Node* node) { node->h = height(node); }
+    void update(Node* node) {
+        if (node != nullptr) {
+            node->h = 1 + std::max(height(node->left), height(node->right));
+        }
+    }
 
     Node* rotateleft(Node* node);
 
@@ -40,26 +45,38 @@ private:
 
     Node* deletev(Node* node, int val);
 
-    void clear(Node* node) {
-        if (node == nullptr) {
-            return;
-        }
-        clear(node->left);
-        clear(node->right);
-        delete node;
-    }
+    Node* find(Node* node, int val);
+
+    void clear(Node* node);
+
     friend class TreeVisualizer;
 
 public:
     avl() = default;
 
-    ~avl() { clear(root); }
+    ~avl() {
+        clear(root);
+    }
 
-    void insert(int v) { root = insert(root, v); }
+    avl(const avl&) = delete;
 
-    void remove(int v) { root = deletev(root, v); }
+    avl& operator=(const avl&) = delete;
 
-    bool find(int value) { return find(root, value); }
+    void insert(int value) {
+        root = insert(root, value);
+    }
+
+    void remove(int value) {
+        root = deletev(root, value);
+    }
+
+    bool find(int value) {
+        return find(root, value) != nullptr;
+    }
+
+    int getHeight() {
+        return height(root);
+    }
 };
 
-#endif  // ALL_TREES_UI_AVL_H
+#endif
