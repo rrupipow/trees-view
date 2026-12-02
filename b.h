@@ -39,6 +39,7 @@ private:
     int successor(Node* node);
 
     void clear(Node* node);
+    friend class TreeVisualizer;
 
 public:
     explicit b(int degree = 2);

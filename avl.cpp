@@ -78,14 +78,23 @@ avl::Node* avl::rotateright(Node* node) {
 }
 
 avl::Node* avl::balance(Node* node) {
+    if (node == nullptr) return nullptr;
+
+    update(node);
+
     if (bf(node) == 2) {
-        if (bf(node->right) < 0) node->right = rotateright(node->right);
-        return rotateleft(node);
-    }
-    if (bf(node) == -2) {
-        if (bf(node->left) > 0) node->left = rotateleft(node->left);
+        if (bf(node->left) < 0) {
+            node->left = rotateleft(node->left);
+        }
         return rotateright(node);
     }
-    update(node);
+
+    if (bf(node) == -2) {
+        if (bf(node->right) > 0) {
+            node->right = rotateright(node->right);
+        }
+        return rotateleft(node);
+    }
+
     return node;
 }

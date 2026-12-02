@@ -34,15 +34,15 @@ private:
         clear(node->right);
         delete node;
     }
-
+    friend class TreeVisualizer;
 public:
     splay() = default;
 
     ~splay() { clear(root); }
 
-    void insert(int v) { insert(root, v); }
+    void insert(int v) { root = insert(root, v); }
 
-    void remove(int v) { deletev(root, v); }
+    void remove(int v) { root = deletev(root, v); }
 };
 
 #endif  // ALL_TREES_UI_SPLAY_H

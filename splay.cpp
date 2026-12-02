@@ -1,102 +1,168 @@
-//
-// Created by ruslana on 24.11.2026.
-//
-
 #include "splay.h"
 
-splay::Node* splay::splayv(Node* node) {
-  if (node->parent == nullptr) {
-    return node;
-  }
-  if (node->parent->parent == nullptr) {
-    if (node == node->parent->left) {
-      return zig(node);
-    }
-    return zag(node);
-  }
-  if (node->parent == node->parent->parent->right) {
-    if (node == node->parent->left) {
-      return zig(zag(node->parent));
-    }
-    return zag(zag(node->parent));
-  }
-  if (node == node->parent->left) {
-    return zig(zig(node->parent));
-  }
-  return zag(zig(node->parent));
-}
-
 splay::Node* splay::zig(Node* node) {
-  if (node->left == nullptr) {
-    return nullptr;
-  }
-  Node* temp = node->left;
-  node->left = temp->right;
-  if (temp->right != nullptr) {
-    temp->right->parent = node;
-  }
-  temp->right = node;
-  node->parent = temp;
-  return temp;
+    Node* parent = node->parent;
+    Node* grandparent = parent->parent;
+
+    parent->left = node->right;
+
+    if (node->right != nullptr) {
+        node->right->parent = parent;
+    }
+
+    node->right = parent;
+    parent->parent = node;
+
+    node->parent = grandparent;
+
+    if (grandparent != nullptr) {
+        if (grandparent->left == parent) {
+            grandparent->left = node;
+        } else {
+            grandparent->right = node;
+        }
+    }
+
+    return node;
 }
 
 splay::Node* splay::zag(Node* node) {
-  if (node->right == nullptr) {
-    return nullptr;
-  }
-  Node* temp = node->right;
-  node->right = temp->left;
-  if (temp->left != nullptr) {
-    temp->left->parent = node;
-  }
-  temp->left = node;
-  node->parent = temp;
-  return temp;
+    Node* parent = node->parent;
+    Node* grandparent = parent->parent;
+
+    parent->right = node->left;
+
+    if (node->left != nullptr) {
+        node->left->parent = parent;
+    }
+
+    node->left = parent;
+    parent->parent = node;
+
+    node->parent = grandparent;
+
+    if (grandparent != nullptr) {
+        if (grandparent->left == parent) {
+            grandparent->left = node;
+        } else {
+            grandparent->right = node;
+        }
+    }
+
+    return node;
 }
 
-splay::Node* splay::deletev(Node* node, int val) {
-  if (node == nullptr) {
-    return nullptr;
-  }
-  if (val < node->val) {
-    node->left = deletev(node->left, val);
-  } else if (val > node->val) {
-    node->right = deletev(node->right, val);
-  } else {
-    if (node->left == nullptr) {
-      Node* temp = node->right;
-      if (temp != nullptr) {
-        temp->parent = node->parent;
-      }
-      delete node;
-      return temp;
+splay::Node* splay::splayv(Node* node) {
+    if (!node) return nullptr;
+
+    while (node->parent) {
+        Node* parent = node->parent;
+        Node* grand = parent->parent;
+
+        if (!grand) {
+            if (node == parent->left) zig(node);
+            else zag(node);
+        } else if (node == parent->left && parent == grand->left) {
+            zig(parent);
+            zig(node);
+        } else if (node == parent->right && parent == grand->right) {
+            zag(parent);
+            zag(node);
+        } else if (node == parent->right && parent == grand->left) {
+            zag(node);
+            zig(node);
+        } else {
+            zig(node);
+            zag(node);
+        }
     }
-    if (node->right == nullptr) {
-      Node* temp = node->left;
-      if (temp != nullptr) {
-        temp->parent = node->parent;
-      }
-      delete node;
-      return temp;
-    }
-    Node* min_n = node->right;
-    while (min_n->left != nullptr) {
-      min_n = min_n->left;
-    }
-    node->val = min_n->val;
-    node->right = deletev(node->right, min_n->val);
-  }
-  return splayv(node);
+
+    return node;
 }
 
 splay::Node* splay::insert(Node* node, int val) {
-  if (node == nullptr) {
-    return new Node(val);
-  }
-  if (val < node->val) {
-    node->left = insert(node->left, val);
-  } else {
-    node->right = insert(node->right, val);
-  }
-  return splayv(node);
+    if (node == nullptr) {
+        return new Node(val);
+    }
+
+    Node* current = node;
+    Node* parent = nullptr;
+
+    while (current != nullptr) {
+        parent = current;
+
+        if (val < current->val) {
+            current = current->left;
+        } else if (val > current->val) {
+            current = current->right;
+        } else {
+            return splayv(current);
+        }
+    }
+
+    Node* newNode = new Node(val);
+    newNode->parent = parent;
+
+    if (val < parent->val) {
+        parent->left = newNode;
+    } else {
+        parent->right = newNode;
+    }
+
+    return splayv(newNode);
+}
+
+splay::Node* splay::deletev(Node* node, int val) {
+    if (node == nullptr) {
+        return nullptr;
+    }
+
+    Node* current = node;
+
+    while (current != nullptr && current->val != val) {
+        if (val < current->val) {
+            current = current->left;
+        } else {
+            current = current->right;
+        }
+    }
+
+    if (current == nullptr) {
+        return node;
+    }
+
+    node = splayv(current);
+
+    Node* left = node->left;
+    Node* right = node->right;
+
+    if (left != nullptr) {
+        left->parent = nullptr;
+    }
+
+    if (right != nullptr) {
+        right->parent = nullptr;
+    }
+
+    delete node;
+
+    if (left == nullptr) {
+        return right;
+    }
+
+    Node* maxLeft = left;
+
+    while (maxLeft->right != nullptr) {
+        maxLeft = maxLeft->right;
+    }
+
+    left = splayv(maxLeft);
+
+    left->right = right;
+
+    if (right != nullptr) {
+        right->parent = left;
+    }
+
+    return left;
 }

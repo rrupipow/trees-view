@@ -12,13 +12,13 @@
 class dek {
 private:
     struct Node {
-        int value;
-        Node *l, *r;
+        int val;
+        Node *left, *right;
         int priority;
 
         Node(int val, int pr) {
-            value = val;
-            l = r = nullptr;
+            val = val;
+            left = right = nullptr;
             priority = pr;
         }
     };
@@ -35,6 +35,7 @@ private:
     Node* deletev(Node* t, int val);
 
     bool find(Node* t, int val);
+    friend class TreeVisualizer;
 
 public:
     void insert(int val) { root = insert(root, val); }

@@ -39,7 +39,7 @@ private:
     void deletev(Node* node, int val);
 
     void clear(Node* node);
-
+    friend class TreeVisualizer;
 public:
     red_black() = default;
 
