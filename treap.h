@@ -16,11 +16,8 @@ private:
         Node *left, *right;
         int priority;
 
-        Node(int val, int pr) {
-            val = val;
-            left = right = nullptr;
-            priority = pr;
-        }
+        Node(int v, int pr)
+            : val(v), left(nullptr), right(nullptr), priority(pr) {}
     };
 
     Node* root = nullptr;
@@ -35,6 +32,7 @@ private:
     Node* deletev(Node* t, int val);
 
     bool find(Node* t, int val);
+
     friend class TreeVisualizer;
 
 public:

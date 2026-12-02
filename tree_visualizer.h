@@ -1,4 +1,3 @@
-
 #ifndef TREE_VISUALIZER_H
 #define TREE_VISUALIZER_H
 
@@ -8,25 +7,32 @@
 #include "treap.h"
 #include "b.h"
 
-#include <vector>
-#include <string>
 #include <functional>
+#include <string>
 #include <utility>
+#include <vector>
 
 class TreeVisualizer {
 public:
     struct VisualNode {
-        float x = 0;
-        float y = 0;
-        float width = 0;
-        float height = 0;
+        float x = 0.0f;
+        float y = 0.0f;
+        float width = 0.0f;
+        float height = 0.0f;
 
         int value = 0;
         int color = 0;
         int priority = -1;
 
         std::string label;
+
+        // square: Treap и отдельные ключи B-tree.
+        // circle: AVL, Red-Black и Splay.
         bool square = false;
+        bool circle = false;
+
+        // Одинаковый groupId объединяет ключи одного узла B-tree.
+        int groupId = -1;
     };
 
     using ClickCallback = std::function<void(int)>;
@@ -46,4 +52,4 @@ private:
     );
 };
 
-#endif
+#endif // TREE_VISUALIZER_H
