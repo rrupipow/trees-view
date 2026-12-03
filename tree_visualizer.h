@@ -38,18 +38,22 @@ public:
     using ClickCallback = std::function<void(int)>;
 
     static void Draw(avl& tree, const char* id, ClickCallback callback);
+
     static void Draw(red_black& tree, const char* id, ClickCallback callback);
+
     static void Draw(splay& tree, const char* id, ClickCallback callback);
+
     static void Draw(dek& tree, const char* id, ClickCallback callback);
+
     static void Draw(b& tree, const char* id, ClickCallback callback);
+
+    // Включает/выключает общий поиск сразу для всех деревьев.
+    static void SetFindTarget(const char* id, bool enabled, int value = 0);
 
 private:
     static void DrawNodes(
-        const std::vector<VisualNode>& nodes,
-        const std::vector<std::pair<int, int>>& edges,
-        const char* id,
-        ClickCallback callback
-    );
+        const std::vector<VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges, const char* id,
+        ClickCallback callback);
 };
 
 #endif // TREE_VISUALIZER_H

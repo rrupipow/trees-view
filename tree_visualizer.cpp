@@ -33,6 +33,16 @@ namespace {
 
     std::unordered_map<std::string, ViewState> viewStates;
 
+    // Единое состояние поиска для всех пяти деревьев.
+    // Поэтому значение, введённое в любом поле Find, сразу общее для остальных.
+    struct SharedFindState {
+        bool active = false;
+        int value = 0;
+        int inputValue = 0;
+    };
+
+    SharedFindState sharedFind;
+
     constexpr float PADDING_X = 10.0f;
     constexpr float PADDING_Y = 7.0f;
 
@@ -74,7 +84,7 @@ namespace {
     void ApplyTopLevelAngleLimit(
         std::vector<TreeVisualizer::VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges,
         std::size_t firstNode) {
-        constexpr float TAN_MAX_ANGLE = 2.74747741945f; // tan(70 degrees)
+        constexpr float TAN_MAX_ANGLE = 5.67128181962f; // tan(80 degrees)
 
         if (firstNode >= nodes.size()) return;
 
@@ -299,6 +309,18 @@ namespace {
 } // namespace
 
 // ============================================================
+// ПОИСК УЗЛА
+// ============================================================
+
+void TreeVisualizer::SetFindTarget(const char* id, bool enabled, int value) {
+    (void) id; // Параметр оставлен для совместимости с прежним интерфейсом.
+
+    sharedFind.active = enabled;
+    sharedFind.value = value;
+    sharedFind.inputValue = value;
+}
+
+// ============================================================
 // ОБЩАЯ ОТРИСОВКА
 // ============================================================
 
@@ -306,6 +328,39 @@ void TreeVisualizer::DrawNodes(
     const std::vector<VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges, const char* id,
     ClickCallback callback) {
     ViewState& state = viewStates[id];
+
+    // Все поля Find используют одно значение. Можно ввести его над любым
+    // деревом, а затем нажать Find — поиск включится сразу во всех деревьях.
+    const std::string findSuffix = std::string("##") + id;
+    ImGui::SetNextItemWidth(150.0f);
+    ImGui::InputInt((std::string("Find value") + findSuffix).c_str(), &sharedFind.inputValue);
+    ImGui::SameLine();
+
+    if (ImGui::Button((std::string("Find") + findSuffix).c_str())) {
+        sharedFind.value = sharedFind.inputValue;
+        sharedFind.active = true;
+    }
+
+    ImGui::SameLine();
+    if (ImGui::Button((std::string("Clear") + findSuffix).c_str())) {
+        sharedFind.active = false;
+    }
+
+    bool findFound = false;
+    if (sharedFind.active) {
+        findFound = std::any_of(nodes.begin(), nodes.end(), [&](const VisualNode& node) {
+            return node.value == sharedFind.value;
+        });
+
+        ImGui::SameLine();
+        if (findFound) {
+            ImGui::TextColored(ImVec4(0.20f, 0.85f, 0.45f, 1.0f), "Found");
+        } else {
+            ImGui::TextColored(ImVec4(1.0f, 0.35f, 0.35f, 1.0f), "Not found");
+        }
+    }
+
+    ImGui::Separator();
 
     // После удаления последнего элемента холст всё равно остаётся на экране,
     // пока падающий узел не завершит анимацию.
@@ -631,6 +686,28 @@ void TreeVisualizer::DrawNodes(
 
     for (const VisualNode& node: animatedNodes) {
         drawNode(node, 1.0f);
+
+        // Зелёная стрелка показывает найденное значение.
+        // Работает для всех типов деревьев, в том числе для отдельных ключей B-tree.
+        if (sharedFind.active && node.value == sharedFind.value) {
+            const ImVec2 center = screenPosition(node.x, node.y);
+            const float halfHeight = node.height * state.zoom * 0.5f;
+            const float tipY = center.y - halfHeight - 5.0f;
+            const float shaftTopY = tipY - 43.0f;
+            const ImU32 findColor = IM_COL32(70, 220, 125, 255);
+
+            draw->AddLine(ImVec2(center.x, shaftTopY), ImVec2(center.x, tipY - 2.0f), findColor, 3.5f);
+
+            const ImVec2 arrowHead[3] = {
+                ImVec2(center.x, tipY + 1.0f), ImVec2(center.x - 8.0f, tipY - 12.0f),
+                ImVec2(center.x + 8.0f, tipY - 12.0f)
+            };
+            draw->AddConvexPolyFilled(arrowHead, 3, findColor);
+
+            const float halfWidth = node.width * state.zoom * 0.5f;
+            draw->AddRect(ImVec2(center.x - halfWidth - 4.0f, center.y - halfHeight - 4.0f),
+                          ImVec2(center.x + halfWidth + 4.0f, center.y + halfHeight + 4.0f), findColor, 7.0f, 0, 2.5f);
+        }
 
         // Во время анимации блокируем повторное удаление.
         if (state.deletionActive || !hovered || !ImGui::IsMouseClicked(ImGuiMouseButton_Left)) continue;

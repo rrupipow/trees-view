@@ -8,21 +8,14 @@
 #include <cstdlib>
 
 int main() {
-    if (!glfwInit())
-        return -1;
+    if (!glfwInit()) return -1;
 
     const char* glslVersion = "#version 130";
 
     glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
     glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 0);
 
-    GLFWwindow* window = glfwCreateWindow(
-        1400,
-        900,
-        "Trees View",
-        nullptr,
-        nullptr
-    );
+    GLFWwindow* window = glfwCreateWindow(1400, 900, "Trees View", nullptr, nullptr);
 
     if (window == nullptr) {
         glfwTerminate();
@@ -42,6 +35,27 @@ int main() {
     ImGui::StyleColorsDark();
 
     ImGuiStyle& style = ImGui::GetStyle();
+
+    // Зелёный акцент интерфейса.
+    const ImVec4 green = ImVec4(0.15f, 0.75f, 0.38f, 1.00f);
+    const ImVec4 greenHover = ImVec4(0.20f, 0.85f, 0.45f, 1.00f);
+    const ImVec4 greenActive = ImVec4(0.10f, 0.60f, 0.30f, 1.00f);
+    const ImVec4 greenDark = ImVec4(0.10f, 0.28f, 0.18f, 1.00f);
+
+    style.Colors[ImGuiCol_CheckMark] = green;
+    style.Colors[ImGuiCol_SliderGrab] = green;
+    style.Colors[ImGuiCol_SliderGrabActive] = greenActive;
+
+    style.Colors[ImGuiCol_Button] = greenDark;
+    style.Colors[ImGuiCol_ButtonHovered] = green;
+    style.Colors[ImGuiCol_ButtonActive] = greenActive;
+
+    style.Colors[ImGuiCol_Header] = greenDark;
+    style.Colors[ImGuiCol_HeaderHovered] = greenHover;
+    style.Colors[ImGuiCol_HeaderActive] = greenActive;
+
+    style.Colors[ImGuiCol_Tab] = greenDark;
+    style.Colors[ImGuiCol_TabHovered] = greenHover;
 
     style.WindowRounding = 10.0f;
     style.ChildRounding = 8.0f;
@@ -70,19 +84,13 @@ int main() {
 
         int displayWidth, displayHeight;
 
-        glfwGetFramebufferSize(
-            window,
-            &displayWidth,
-            &displayHeight
-        );
+        glfwGetFramebufferSize(window, &displayWidth, &displayHeight);
 
         glViewport(0, 0, displayWidth, displayHeight);
         glClearColor(0.055f, 0.065f, 0.085f, 1.0f);
         glClear(GL_COLOR_BUFFER_BIT);
 
-        ImGui_ImplOpenGL3_RenderDrawData(
-            ImGui::GetDrawData()
-        );
+        ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
 
         glfwSwapBuffers(window);
     }
