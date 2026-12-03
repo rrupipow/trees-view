@@ -1,4 +1,3 @@
-
 #ifndef INTERFACE_H
 #define INTERFACE_H
 
@@ -21,9 +20,11 @@ private:
     std::set<int> values;
 
     int inputValue = 0;
+    int randomCount = 10;
     int selectedTab = 0;
 
     void Insert(int value);
+    void InsertRandom(int count);
     void Remove(int value);
     void Clear();
 
@@ -35,4 +36,4 @@ public:
     void Draw();
 };
 
-#endif
+#endif // INTERFACE_H

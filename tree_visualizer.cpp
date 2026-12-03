@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <functional>
+#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -32,11 +33,15 @@ namespace {
 
     std::unordered_map<std::string, ViewState> viewStates;
 
-    constexpr float PADDING_X = 15.0f;
-    constexpr float PADDING_Y = 10.0f;
+    constexpr float PADDING_X = 10.0f;
+    constexpr float PADDING_Y = 7.0f;
 
-    constexpr float NODE_GAP = 32.0f;
-    constexpr float LEVEL_HEIGHT = 115.0f;
+    // Минимальный зазор между границами узлов на одном уровне.
+    constexpr float NODE_GAP = 44.0f;
+    // Увеличенная высота уровня сохраняет небольшой угол ветвления.
+    constexpr float LEVEL_HEIGHT = 190.0f;
+    // Минимальное боковое смещение одиночного ребёнка.
+    constexpr float CHILD_X_OFFSET = 24.0f;
 
     constexpr float MIN_ZOOM = 0.05f;
     constexpr float MAX_ZOOM = 2.5f;
@@ -63,8 +68,81 @@ namespace {
         }
     }
 
+    // Ограничивает отклонение каждого ребра от вертикали 80 градусами.
+    // Если горизонтальное смещение слишком велико, увеличивает высоту
+    // соответствующего межуровневого промежутка, не меняя координаты X.
+    void ApplyTopLevelAngleLimit(
+        std::vector<TreeVisualizer::VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges,
+        std::size_t firstNode) {
+        constexpr float TAN_MAX_ANGLE = 2.74747741945f; // tan(70 degrees)
+
+        if (firstNode >= nodes.size()) return;
+
+        // Определяем глубину каждого узла по исходной равномерной раскладке.
+        int maxDepth = 0;
+        std::vector<int> depths(nodes.size(), 0);
+
+        for (std::size_t i = firstNode; i < nodes.size(); ++i) {
+            const int depth = std::max(0, static_cast<int>(std::round(nodes[i].y / LEVEL_HEIGHT)));
+            depths[i] = depth;
+            maxDepth = std::max(maxDepth, depth);
+        }
+
+        // Для каждого перехода между уровнями находим максимальное
+        // горизонтальное смещение среди всех рёбер.
+        std::vector<float> maxHorizontal(static_cast<std::size_t>(maxDepth + 1), 0.0f);
+
+        for (const auto& edge: edges) {
+            const int parentIndex = edge.first;
+            const int childIndex = edge.second;
+
+            if (parentIndex < 0 || childIndex < 0 || static_cast<std::size_t>(parentIndex) < firstNode || static_cast<
+                    std::size_t>(childIndex) < firstNode || static_cast<std::size_t>(parentIndex) >= nodes.size() ||
+                static_cast<std::size_t>(childIndex) >= nodes.size()) {
+                continue;
+            }
+
+            const int depth = depths[static_cast<std::size_t>(parentIndex)];
+            if (depth < 0 || depth > maxDepth) continue;
+
+            const float horizontal = std::abs(
+                nodes[static_cast<std::size_t>(childIndex)].x - nodes[static_cast<std::size_t>(parentIndex)].x);
+
+            maxHorizontal[static_cast<std::size_t>(depth)] = std::max(maxHorizontal[static_cast<std::size_t>(depth)],
+                                                                      horizontal);
+        }
+
+        // Минимальная высота каждого уровня определяется условием:
+        // atan(horizontal / vertical) <= 80 градусов.
+        std::vector<float> levelSteps(static_cast<std::size_t>(maxDepth + 1), LEVEL_HEIGHT);
+
+        for (int depth = 0; depth < maxDepth; ++depth) {
+            const float requiredHeight = maxHorizontal[static_cast<std::size_t>(depth)] / TAN_MAX_ANGLE;
+
+            levelSteps[static_cast<std::size_t>(depth)] = std::max(LEVEL_HEIGHT, requiredHeight);
+        }
+
+        // Пересчитываем Y накопительно: если на одном уровне потребовалось
+        // больше места, все следующие уровни сдвигаются ниже.
+        std::vector<float> levelY(static_cast<std::size_t>(maxDepth + 1), 0.0f);
+
+        for (int depth = 1; depth <= maxDepth; ++depth) {
+            levelY[static_cast<std::size_t>(depth)] =
+                    levelY[static_cast<std::size_t>(depth - 1)] + levelSteps[static_cast<std::size_t>(depth - 1)];
+        }
+
+        for (std::size_t i = firstNode; i < nodes.size(); ++i) {
+            nodes[i].y = levelY[static_cast<std::size_t>(depths[i])];
+        }
+    }
+
     // Общий обход для AVL, Red-Black, Splay и Treap.
     // Доступ к конкретным полям Node передаётся через getter-функции.
+    // Компактная раскладка бинарного дерева по контурам поддеревьев.
+    // Для каждого уровня храним крайние левые и правые границы узлов.
+    // При объединении двух поддеревьев сдвигаем их ровно настолько,
+    // чтобы контуры не пересекались. Это устраняет экспоненциальное
+    // разрастание ширины на симметричных деревьях.
     template <typename Node, typename GetLeft, typename GetRight, typename GetValue, typename GetColor, typename
         GetPriority>
     void BuildBinaryLayout(
@@ -73,27 +151,23 @@ namespace {
         bool isTreap) {
         if (root == nullptr) return;
 
-        // Для каждого узла заранее вычисляем размеры его поддерева.
-        // halfWidth — безопасная половина ширины поддерева относительно его корня.
         struct LayoutData {
             TreeVisualizer::VisualNode visual;
             Node* left = nullptr;
             Node* right = nullptr;
-            float halfWidth = 0.0f;
             float leftOffset = 0.0f;
             float rightOffset = 0.0f;
+            std::vector<float> leftContour;
+            std::vector<float> rightContour;
         };
 
         std::unordered_map<Node*, LayoutData> layout;
         std::unordered_set<Node*> measuring;
+        std::unordered_set<Node*> measured;
 
-        std::function<float(Node*)> measure = [&](Node* node) ->float {
-            if (node == nullptr) return 0.0f;
+        std::function<void(Node*)> measure = [&](Node* node) {
+            if (node == nullptr || measured.count(node) || measuring.count(node)) return;
 
-            if (layout.count(node)) return layout[node].halfWidth;
-
-            // Защита от некорректной циклической структуры.
-            if (measuring.count(node)) return 0.0f;
             measuring.insert(node);
 
             LayoutData data;
@@ -114,149 +188,113 @@ namespace {
 
             CalculateSize(data.visual);
 
+            // Сначала измеряем детей. Циклические/повторные ссылки
+            // игнорируются, чтобы не зациклить построение раскладки.
+            measure(data.left);
+            measure(data.right);
+
+            if (data.left == node || !layout.count(data.left)) data.left = nullptr;
+            if (data.right == node || !layout.count(data.right)) data.right = nullptr;
+
             const float ownHalf = data.visual.width * 0.5f;
-            const float leftHalf = measure(data.left);
-            const float rightHalf = measure(data.right);
+            const LayoutData* leftData = data.left ? &layout.at(data.left) : nullptr;
+            const LayoutData* rightData = data.right ? &layout.at(data.right) : nullptr;
 
-            const float leftNodeHalf = data.left ? layout[data.left].visual.width * 0.5f : 0.0f;
-            const float rightNodeHalf = data.right ? layout[data.right].visual.width * 0.5f : 0.0f;
+            if (leftData && rightData) {
+                float separation = std::max((leftData->visual.width + rightData->visual.width) * 0.5f + NODE_GAP,
+                                            CHILD_X_OFFSET * 2.0f);
+                const std::size_t commonDepths = std::min(leftData->rightContour.size(), rightData->leftContour.size());
 
-            if (data.left && data.right) {
-                // Оба ребёнка находятся на одном уровне и на одинаковом
-                // расстоянии от родителя: получается равнобедренный треугольник.
-                // Смещение выбирается так, чтобы поддеревья не пересекались.
-                const float separateSubtrees = (leftHalf + rightHalf + NODE_GAP) * 0.5f;
-                const float separateParent = ownHalf + std::max(leftNodeHalf, rightNodeHalf) + NODE_GAP;
-                const float offset = std::max(separateSubtrees, separateParent);
+                for (std::size_t depth = 0; depth < commonDepths; ++depth) {
+                    const float required = leftData->rightContour[depth] - rightData->leftContour[depth] + NODE_GAP;
+                    separation = std::max(separation, required);
+                }
 
-                data.leftOffset = offset;
-                data.rightOffset = offset;
-                data.halfWidth = std::max({ownHalf, offset + leftHalf, offset + rightHalf});
-            } else if (data.left) {
-                // У единственного ребёнка нет треугольника; оставляем его
-                // со стороны левой ветви и сохраняем зазор между узлами.
-                data.leftOffset = ownHalf + leftNodeHalf + NODE_GAP;
-                data.halfWidth = std::max(ownHalf, data.leftOffset + leftHalf);
-            } else if (data.right) {
-                data.rightOffset = ownHalf + rightNodeHalf + NODE_GAP;
-                data.halfWidth = std::max(ownHalf, data.rightOffset + rightHalf);
-            } else {
-                data.halfWidth = ownHalf;
+                data.leftOffset = -separation * 0.5f;
+                data.rightOffset = separation * 0.5f;
+            } else if (leftData) {
+                // Одиночный ребёнок всегда смещён влево. Смещение рассчитывается
+                // с учётом размеров обоих узлов, чтобы ребро не проходило через
+                // соседний узел на этом уровне.
+                const float requiredOffset = (data.visual.width + leftData->visual.width) * 0.5f + NODE_GAP;
+                data.leftOffset = -std::max(CHILD_X_OFFSET, requiredOffset);
+            } else if (rightData) {
+                // Одиночный ребёнок всегда смещён вправо.
+                const float requiredOffset = (data.visual.width + rightData->visual.width) * 0.5f + NODE_GAP;
+                data.rightOffset = std::max(CHILD_X_OFFSET, requiredOffset);
             }
 
-            measuring.erase(node);
+            const std::size_t leftDepths = leftData ? leftData->leftContour.size() : 0;
+            const std::size_t rightDepths = rightData ? rightData->leftContour.size() : 0;
+            const std::size_t contourSize = 1 + std::max(leftDepths, rightDepths);
+
+            data.leftContour.assign(contourSize, std::numeric_limits<float>::max());
+            data.rightContour.assign(contourSize, std::numeric_limits<float>::lowest());
+
+            data.leftContour[0] = -ownHalf;
+            data.rightContour[0] = ownHalf;
+
+            auto mergeChildContour = [&](const LayoutData* child, float offset) {
+                if (child == nullptr) return;
+
+                for (std::size_t depth = 0; depth < child->leftContour.size(); ++depth) {
+                    const std::size_t targetDepth = depth + 1;
+                    data.leftContour[targetDepth] = std::min(data.leftContour[targetDepth],
+                                                             child->leftContour[depth] + offset);
+                    data.rightContour[targetDepth] = std::max(data.rightContour[targetDepth],
+                                                              child->rightContour[depth] + offset);
+                }
+            };
+
+            mergeChildContour(leftData, data.leftOffset);
+            mergeChildContour(rightData, data.rightOffset);
+
             layout.emplace(node, std::move(data));
-            return layout[node].halfWidth;
+            measuring.erase(node);
+            measured.insert(node);
         };
 
         measure(root);
+        if (!layout.count(root)) return;
 
-        // Ограничиваем отклонение каждого ребра от вертикали диапазоном 20–70°.
-        // Если для непересечения поддеревьев требуется большой горизонтальный
-        // сдвиг, увеличиваем расстояние между уровнями, а не раздвигаем дерево
-        // бесконтрольно по горизонтали.
-        constexpr float MIN_BRANCH_ANGLE = 20.0f;
-        constexpr float MAX_BRANCH_ANGLE = 70.0f;
-        constexpr float PI = 3.14159265358979323846f;
-        const float minSlope = std::tan(MIN_BRANCH_ANGLE * PI / 180.0f);
-        const float maxSlope = std::tan(MAX_BRANCH_ANGLE * PI / 180.0f);
-
-        float levelHeight = LEVEL_HEIGHT;
-
-        // Пересчитываем ширины и смещения снизу вверх. Минимальный dx
-        // обеспечивает угол не меньше 20 градусов.
-        std::function<float(Node*, float)> recalculate = [&](Node* node, float minOffset) ->float {
-            if (node == nullptr || !layout.count(node)) return 0.0f;
-
-            LayoutData& data = layout[node];
-            const float leftHalf = recalculate(data.left, minOffset);
-            const float rightHalf = recalculate(data.right, minOffset);
-
-            const float ownHalf = data.visual.width * 0.5f;
-            const float leftNodeHalf = data.left ? layout[data.left].visual.width * 0.5f : 0.0f;
-            const float rightNodeHalf = data.right ? layout[data.right].visual.width * 0.5f : 0.0f;
-
-            data.leftOffset = 0.0f;
-            data.rightOffset = 0.0f;
-
-            if (data.left && data.right) {
-                const float separateSubtrees = (leftHalf + rightHalf + NODE_GAP) * 0.5f;
-                const float separateParent = ownHalf + std::max(leftNodeHalf, rightNodeHalf) + NODE_GAP;
-                const float offset = std::max({separateSubtrees, separateParent, minOffset});
-
-                data.leftOffset = offset;
-                data.rightOffset = offset;
-                data.halfWidth = std::max({ownHalf, offset + leftHalf, offset + rightHalf});
-            } else if (data.left) {
-                data.leftOffset = std::max(ownHalf + leftNodeHalf + NODE_GAP, minOffset);
-                data.halfWidth = std::max(ownHalf, data.leftOffset + leftHalf);
-            } else if (data.right) {
-                data.rightOffset = std::max(ownHalf + rightNodeHalf + NODE_GAP, minOffset);
-                data.halfWidth = std::max(ownHalf, data.rightOffset + rightHalf);
-            } else {
-                data.halfWidth = ownHalf;
-            }
-
-            return data.halfWidth;
-        };
-
-        // Ищем такую высоту уровня, при которой даже самое широкое ребро
-        // отклоняется от вертикали не более чем на 70 градусов.
-        for (int iteration = 0; iteration < 64; ++iteration) {
-            const float minOffset = minSlope * levelHeight;
-            recalculate(root, minOffset);
-
-            float maxOffset = 0.0f;
-            for (const auto& [node, data]: layout) {
-                (void) node;
-                maxOffset = std::max(maxOffset, data.leftOffset);
-                maxOffset = std::max(maxOffset, data.rightOffset);
-            }
-
-            const float requiredHeight = std::max(LEVEL_HEIGHT, maxOffset / maxSlope);
-
-            if (std::abs(requiredHeight - levelHeight) < 0.1f) {
-                levelHeight = requiredHeight;
-                break;
-            }
-            levelHeight = requiredHeight;
-        }
-
-        // Финальный пересчёт с окончательной высотой уровня.
-        recalculate(root, minSlope * levelHeight);
-
+        const std::size_t firstNode = nodes.size();
         std::unordered_map<Node*, int> indices;
         std::unordered_set<Node*> placed;
 
-        // При двух детях горизонтальные смещения равны, поэтому рёбра
-        // образуют равнобедренный треугольник. Все узлы уровня имеют одинаковый y.
         std::function<void(Node*, float, int)> place = [&](Node* node, float x, int depth) {
             if (node == nullptr || !layout.count(node) || placed.count(node)) return;
 
             placed.insert(node);
-            LayoutData& data = layout[node];
+            const LayoutData& data = layout.at(node);
 
             TreeVisualizer::VisualNode visual = data.visual;
             visual.x = x;
-            visual.y = static_cast<float>(depth) * levelHeight;
+            visual.y = static_cast<float>(depth) * LEVEL_HEIGHT;
 
             const int index = static_cast<int>(nodes.size());
             nodes.push_back(std::move(visual));
             indices[node] = index;
 
-            if (data.left) place(data.left, x - data.leftOffset, depth + 1);
+            if (data.left) place(data.left, x + data.leftOffset, depth + 1);
             if (data.right) place(data.right, x + data.rightOffset, depth + 1);
         };
 
         place(root, 0.0f, 0);
 
-        // Создаём рёбра после размещения всех узлов.
-        for (const auto& [node, parentIndex]: indices) {
-            const LayoutData& data = layout[node];
+        for (const auto& entry: indices) {
+            Node* node = entry.first;
+            const int parentIndex = entry.second;
+            const LayoutData& data = layout.at(node);
 
-            if (data.left && indices.count(data.left)) edges.emplace_back(parentIndex, indices[data.left]);
-            if (data.right && indices.count(data.right)) edges.emplace_back(parentIndex, indices[data.right]);
+            if (data.left && indices.count(data.left)) {
+                edges.emplace_back(parentIndex, indices.at(data.left));
+            }
+            if (data.right && indices.count(data.right)) {
+                edges.emplace_back(parentIndex, indices.at(data.right));
+            }
         }
+
+        ApplyTopLevelAngleLimit(nodes, edges, firstNode);
     }
 } // namespace
 
@@ -393,8 +431,42 @@ void TreeVisualizer::DrawNodes(
 
         const VisualNode& parent = animatedNodes[edge.first];
         const VisualNode& child = animatedNodes[edge.second];
-        draw->AddLine(screenPosition(parent.x, parent.y), screenPosition(child.x, child.y), EDGE_COLOR,
-                      std::max(1.0f, 2.0f * state.zoom));
+
+        // Прямая связь от границы родительского узла до границы ребёнка.
+        // Для круглых узлов используем пересечение с окружностью, для
+        // квадратных/прямоугольных — пересечение с ограничивающим прямоугольником.
+        const ImVec2 parentCenter = screenPosition(parent.x, parent.y);
+        const ImVec2 childCenter = screenPosition(child.x, child.y);
+
+        const float dx = childCenter.x - parentCenter.x;
+        const float dy = childCenter.y - parentCenter.y;
+        const float length = std::sqrt(dx * dx + dy * dy);
+        if (length < 0.001f) continue;
+
+        const float ux = dx / length;
+        const float uy = dy / length;
+
+        auto boundaryDistance = [&](const VisualNode& node, float dirX, float dirY) {
+            const float halfW = node.width * state.zoom * 0.5f;
+            const float halfH = node.height * state.zoom * 0.5f;
+
+            if (node.circle) {
+                return std::min(halfW, halfH);
+            }
+
+            const float tx = std::abs(dirX) > 0.0001f ? halfW / std::abs(dirX) : std::numeric_limits<float>::max();
+            const float ty = std::abs(dirY) > 0.0001f ? halfH / std::abs(dirY) : std::numeric_limits<float>::max();
+            return std::min(tx, ty);
+        };
+
+        const float parentEdge = boundaryDistance(parent, ux, uy);
+        const float childEdge = boundaryDistance(child, -ux, -uy);
+
+        const ImVec2 start(parentCenter.x + ux * parentEdge, parentCenter.y + uy * parentEdge);
+        const ImVec2 end(childCenter.x - ux * childEdge, childCenter.y - uy * childEdge);
+
+        const float thickness = std::max(1.0f, 1.6f * state.zoom);
+        draw->AddLine(start, end, EDGE_COLOR, thickness);
     }
 
     // --------------------------------------------------------
@@ -727,6 +799,7 @@ void TreeVisualizer::Draw(b& tree, const char* id, ClickCallback callback) {
     // РАЗМЕЩЕНИЕ КЛЮЧЕЙ И ДЕТЕЙ
     // --------------------------------------------------------
 
+    const std::size_t firstNode = nodes.size();
     int nextGroupId = 0;
 
     std::function<void(Node*, float, int)> place = [&](Node* node, float startX, int depth) {
@@ -843,6 +916,8 @@ void TreeVisualizer::Draw(b& tree, const char* id, ClickCallback callback) {
 
         for (auto& node: nodes) node.x -= totalWidth * 0.5f;
     }
+
+    ApplyTopLevelAngleLimit(nodes, edges, firstNode);
 
     DrawNodes(nodes, edges, id, callback);
 }
