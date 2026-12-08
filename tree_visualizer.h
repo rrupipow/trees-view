@@ -51,9 +51,20 @@ public:
     static void SetFindTarget(const char* id, bool enabled, int value = 0);
 
 private:
+    // Раскладка B-дерева.
+    // Это метод класса, поэтому он имеет доступ к закрытым полям b.
+    static void BuildBTreeLayout(
+        b& tree,
+        std::vector<VisualNode>& nodes,
+        std::vector<std::pair<int, int>>& edges
+    );
+
     static void DrawNodes(
-        const std::vector<VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges, const char* id,
-        ClickCallback callback);
+        const std::vector<VisualNode>& nodes,
+        const std::vector<std::pair<int, int>>& edges,
+        const char* id,
+        ClickCallback callback
+    );
 };
 
 #endif // TREE_VISUALIZER_H

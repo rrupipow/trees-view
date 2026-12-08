@@ -8,22 +8,20 @@
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 namespace {
     struct ViewState {
         float zoom = 1.0f;
         ImVec2 pan = ImVec2(0.0f, 0.0f);
-
-        // Границы последней автоматически вписанной раскладки.
         bool hasFittedLayout = false;
         float fittedMinX = 0.0f;
         float fittedMaxX = 0.0f;
         float fittedMinY = 0.0f;
         float fittedMaxY = 0.0f;
 
-        // Состояние анимации удаления. Координаты хранятся в координатах дерева,
-        // поэтому анимация сохраняет совместимость с масштабированием и панорамой.
+        // Состояние анимации удаления.
         bool deletionActive = false;
         float deletionTime = 0.0f;
         TreeVisualizer::VisualNode fallingNode;
@@ -33,8 +31,7 @@ namespace {
 
     std::unordered_map<std::string, ViewState> viewStates;
 
-    // Единое состояние поиска для всех пяти деревьев.
-    // Поэтому значение, введённое в любом поле Find, сразу общее для остальных.
+    // Общий поиск для всех пяти деревьев.
     struct SharedFindState {
         bool active = false;
         int value = 0;
@@ -45,13 +42,10 @@ namespace {
 
     constexpr float PADDING_X = 10.0f;
     constexpr float PADDING_Y = 7.0f;
-
-    // Минимальный зазор между границами узлов на одном уровне.
-    constexpr float NODE_GAP = 44.0f;
-    // Увеличенная высота уровня сохраняет небольшой угол ветвления.
-    constexpr float LEVEL_HEIGHT = 190.0f;
-    // Минимальное боковое смещение одиночного ребёнка.
-    constexpr float CHILD_X_OFFSET = 24.0f;
+    constexpr float NODE_GAP = 36.0f;
+    constexpr float VERTICAL_GAP = 58.0f;
+    constexpr float KEY_GAP = 10.0f;
+    constexpr float MIN_SQUARE_SIDE = 48.0f;
 
     constexpr float MIN_ZOOM = 0.05f;
     constexpr float MAX_ZOOM = 2.5f;
@@ -63,11 +57,8 @@ namespace {
     const ImU32 BLACK_COLOR = IM_COL32(35, 35, 40, 255);
     const ImU32 BORDER_COLOR = IM_COL32(190, 200, 215, 255);
 
-    // Рассчитывает размер узла с учётом всего текста.
-    // Для квадратных и круглых узлов ширина и высота одинаковые.
     void CalculateSize(TreeVisualizer::VisualNode& node) {
         const ImVec2 textSize = ImGui::CalcTextSize(node.label.c_str());
-
         node.width = textSize.x + PADDING_X * 2.0f;
         node.height = textSize.y + PADDING_Y * 2.0f;
 
@@ -78,81 +69,13 @@ namespace {
         }
     }
 
-    // Ограничивает отклонение каждого ребра от вертикали 80 градусами.
-    // Если горизонтальное смещение слишком велико, увеличивает высоту
-    // соответствующего межуровневого промежутка, не меняя координаты X.
-    void ApplyTopLevelAngleLimit(
-        std::vector<TreeVisualizer::VisualNode>& nodes, const std::vector<std::pair<int, int> >& edges,
-        std::size_t firstNode) {
-        constexpr float TAN_MAX_ANGLE = 5.67128181962f; // tan(80 degrees)
-
-        if (firstNode >= nodes.size()) return;
-
-        // Определяем глубину каждого узла по исходной равномерной раскладке.
-        int maxDepth = 0;
-        std::vector<int> depths(nodes.size(), 0);
-
-        for (std::size_t i = firstNode; i < nodes.size(); ++i) {
-            const int depth = std::max(0, static_cast<int>(std::round(nodes[i].y / LEVEL_HEIGHT)));
-            depths[i] = depth;
-            maxDepth = std::max(maxDepth, depth);
-        }
-
-        // Для каждого перехода между уровнями находим максимальное
-        // горизонтальное смещение среди всех рёбер.
-        std::vector<float> maxHorizontal(static_cast<std::size_t>(maxDepth + 1), 0.0f);
-
-        for (const auto& edge: edges) {
-            const int parentIndex = edge.first;
-            const int childIndex = edge.second;
-
-            if (parentIndex < 0 || childIndex < 0 || static_cast<std::size_t>(parentIndex) < firstNode || static_cast<
-                    std::size_t>(childIndex) < firstNode || static_cast<std::size_t>(parentIndex) >= nodes.size() ||
-                static_cast<std::size_t>(childIndex) >= nodes.size()) {
-                continue;
-            }
-
-            const int depth = depths[static_cast<std::size_t>(parentIndex)];
-            if (depth < 0 || depth > maxDepth) continue;
-
-            const float horizontal = std::abs(
-                nodes[static_cast<std::size_t>(childIndex)].x - nodes[static_cast<std::size_t>(parentIndex)].x);
-
-            maxHorizontal[static_cast<std::size_t>(depth)] = std::max(maxHorizontal[static_cast<std::size_t>(depth)],
-                                                                      horizontal);
-        }
-
-        // Минимальная высота каждого уровня определяется условием:
-        // atan(horizontal / vertical) <= 80 градусов.
-        std::vector<float> levelSteps(static_cast<std::size_t>(maxDepth + 1), LEVEL_HEIGHT);
-
-        for (int depth = 0; depth < maxDepth; ++depth) {
-            const float requiredHeight = maxHorizontal[static_cast<std::size_t>(depth)] / TAN_MAX_ANGLE;
-
-            levelSteps[static_cast<std::size_t>(depth)] = std::max(LEVEL_HEIGHT, requiredHeight);
-        }
-
-        // Пересчитываем Y накопительно: если на одном уровне потребовалось
-        // больше места, все следующие уровни сдвигаются ниже.
-        std::vector<float> levelY(static_cast<std::size_t>(maxDepth + 1), 0.0f);
-
-        for (int depth = 1; depth <= maxDepth; ++depth) {
-            levelY[static_cast<std::size_t>(depth)] =
-                    levelY[static_cast<std::size_t>(depth - 1)] + levelSteps[static_cast<std::size_t>(depth - 1)];
-        }
-
-        for (std::size_t i = firstNode; i < nodes.size(); ++i) {
-            nodes[i].y = levelY[static_cast<std::size_t>(depths[i])];
-        }
-    }
-
-    // Общий обход для AVL, Red-Black, Splay и Treap.
-    // Доступ к конкретным полям Node передаётся через getter-функции.
-    // Компактная раскладка бинарного дерева по контурам поддеревьев.
-    // Для каждого уровня храним крайние левые и правые границы узлов.
-    // При объединении двух поддеревьев сдвигаем их ровно настолько,
-    // чтобы контуры не пересекались. Это устраняет экспоненциальное
-    // разрастание ширины на симметричных деревьях.
+    // -----------------------------------------------------------------
+    // БИНАРНАЯ РАСКЛАДКА
+    // -----------------------------------------------------------------
+    // Листья располагаются слева направо в порядке обхода. Каждый внутренний
+    // узел ставится посередине между корнями левого и правого поддеревьев.
+    // Если ребёнок только один, он располагается строго под родителем.
+    // Интервалы поддеревьев не пересекаются, а одинаковые ветви зеркальны.
     template <typename Node, typename GetLeft, typename GetRight, typename GetValue, typename GetColor, typename
         GetPriority>
     void BuildBinaryLayout(
@@ -165,25 +88,22 @@ namespace {
             TreeVisualizer::VisualNode visual;
             Node* left = nullptr;
             Node* right = nullptr;
-            float leftOffset = 0.0f;
-            float rightOffset = 0.0f;
-            std::vector<float> leftContour;
-            std::vector<float> rightContour;
+            float x = 0.0f;
         };
 
         std::unordered_map<Node*, LayoutData> layout;
         std::unordered_set<Node*> measuring;
         std::unordered_set<Node*> measured;
+        float maxNodeWidth = MIN_SQUARE_SIDE;
+        float maxNodeHeight = MIN_SQUARE_SIDE;
 
         std::function<void(Node*)> measure = [&](Node* node) {
             if (node == nullptr || measured.count(node) || measuring.count(node)) return;
-
             measuring.insert(node);
 
             LayoutData data;
             data.left = getLeft(node);
             data.right = getRight(node);
-
             data.visual.value = getValue(node);
             data.visual.color = getColor(node);
 
@@ -197,67 +117,16 @@ namespace {
             }
 
             CalculateSize(data.visual);
+            maxNodeWidth = std::max(maxNodeWidth, data.visual.width);
+            maxNodeHeight = std::max(maxNodeHeight, data.visual.height);
 
-            // Сначала измеряем детей. Циклические/повторные ссылки
-            // игнорируются, чтобы не зациклить построение раскладки.
             measure(data.left);
             measure(data.right);
 
             if (data.left == node || !layout.count(data.left)) data.left = nullptr;
-            if (data.right == node || !layout.count(data.right)) data.right = nullptr;
-
-            const float ownHalf = data.visual.width * 0.5f;
-            const LayoutData* leftData = data.left ? &layout.at(data.left) : nullptr;
-            const LayoutData* rightData = data.right ? &layout.at(data.right) : nullptr;
-
-            if (leftData && rightData) {
-                float separation = std::max((leftData->visual.width + rightData->visual.width) * 0.5f + NODE_GAP,
-                                            CHILD_X_OFFSET * 2.0f);
-                const std::size_t commonDepths = std::min(leftData->rightContour.size(), rightData->leftContour.size());
-
-                for (std::size_t depth = 0; depth < commonDepths; ++depth) {
-                    const float required = leftData->rightContour[depth] - rightData->leftContour[depth] + NODE_GAP;
-                    separation = std::max(separation, required);
-                }
-
-                data.leftOffset = -separation * 0.5f;
-                data.rightOffset = separation * 0.5f;
-            } else if (leftData) {
-                // Одиночный ребёнок всегда смещён влево. Смещение рассчитывается
-                // с учётом размеров обоих узлов, чтобы ребро не проходило через
-                // соседний узел на этом уровне.
-                const float requiredOffset = (data.visual.width + leftData->visual.width) * 0.5f + NODE_GAP;
-                data.leftOffset = -std::max(CHILD_X_OFFSET, requiredOffset);
-            } else if (rightData) {
-                // Одиночный ребёнок всегда смещён вправо.
-                const float requiredOffset = (data.visual.width + rightData->visual.width) * 0.5f + NODE_GAP;
-                data.rightOffset = std::max(CHILD_X_OFFSET, requiredOffset);
+            if (data.right == node || data.right == data.left || !layout.count(data.right)) {
+                data.right = nullptr;
             }
-
-            const std::size_t leftDepths = leftData ? leftData->leftContour.size() : 0;
-            const std::size_t rightDepths = rightData ? rightData->leftContour.size() : 0;
-            const std::size_t contourSize = 1 + std::max(leftDepths, rightDepths);
-
-            data.leftContour.assign(contourSize, std::numeric_limits<float>::max());
-            data.rightContour.assign(contourSize, std::numeric_limits<float>::lowest());
-
-            data.leftContour[0] = -ownHalf;
-            data.rightContour[0] = ownHalf;
-
-            auto mergeChildContour = [&](const LayoutData* child, float offset) {
-                if (child == nullptr) return;
-
-                for (std::size_t depth = 0; depth < child->leftContour.size(); ++depth) {
-                    const std::size_t targetDepth = depth + 1;
-                    data.leftContour[targetDepth] = std::min(data.leftContour[targetDepth],
-                                                             child->leftContour[depth] + offset);
-                    data.rightContour[targetDepth] = std::max(data.rightContour[targetDepth],
-                                                              child->rightContour[depth] + offset);
-                }
-            };
-
-            mergeChildContour(leftData, data.leftOffset);
-            mergeChildContour(rightData, data.rightOffset);
 
             layout.emplace(node, std::move(data));
             measuring.erase(node);
@@ -267,46 +136,304 @@ namespace {
         measure(root);
         if (!layout.count(root)) return;
 
-        const std::size_t firstNode = nodes.size();
-        std::unordered_map<Node*, int> indices;
-        std::unordered_set<Node*> placed;
-
-        std::function<void(Node*, float, int)> place = [&](Node* node, float x, int depth) {
-            if (node == nullptr || !layout.count(node) || placed.count(node)) return;
-
-            placed.insert(node);
-            const LayoutData& data = layout.at(node);
-
-            TreeVisualizer::VisualNode visual = data.visual;
-            visual.x = x;
-            visual.y = static_cast<float>(depth) * LEVEL_HEIGHT;
-
-            const int index = static_cast<int>(nodes.size());
-            nodes.push_back(std::move(visual));
-            indices[node] = index;
-
-            if (data.left) place(data.left, x + data.leftOffset, depth + 1);
-            if (data.right) place(data.right, x + data.rightOffset, depth + 1);
+        // Равный шаг листьев больше максимальной ширины любого узла.
+        // Увеличенный интервал между листьями.
+        // Учитываем ширину самого большого узла и дополнительный отступ.
+        // Равный шаг листьев больше максимальной ширины любого узла.
+        const float leafStep = maxNodeWidth + NODE_GAP;
+        float nextLeafX = 0.0f;
+        std::unordered_set<Node*> positioned;
+        // Раскладка по контурам поддеревьев.
+        // Контуры хранят минимальную и максимальную координату узлов
+        // на каждом уровне относительно корня поддерева.
+        struct Contours {
+            std::vector<float> left;
+            std::vector<float> right;
+            std::vector<Node*> subtree;
         };
 
-        place(root, 0.0f, 0);
+        const float halfWidth = maxNodeWidth * 0.5f;
+        const float minDistance = maxNodeWidth + NODE_GAP;
+        const float singleChildOffset = minDistance * 0.35f;
 
-        for (const auto& entry: indices) {
-            Node* node = entry.first;
-            const int parentIndex = entry.second;
-            const LayoutData& data = layout.at(node);
-
-            if (data.left && indices.count(data.left)) {
-                edges.emplace_back(parentIndex, indices.at(data.left));
+        // Сдвигает всё поддерево целиком.
+        auto shiftSubtree = [&](const std::vector<Node*>& subtree, float dx) {
+            for (Node* current: subtree) {
+                layout.at(current).x += dx;
             }
-            if (data.right && indices.count(data.right)) {
-                edges.emplace_back(parentIndex, indices.at(data.right));
+        };
+
+        std::function<Contours(Node*)> assignX = [&](Node* node) ->Contours {
+            Contours result;
+
+            if (node == nullptr || !layout.count(node)) {
+                return result;
+            }
+
+            LayoutData& data = layout.at(node);
+
+            // Сначала рассчитываем дочерние поддеревья.
+            Contours leftResult;
+            Contours rightResult;
+
+            if (data.left) {
+                leftResult = assignX(data.left);
+            }
+
+            if (data.right) {
+                rightResult = assignX(data.right);
+            }
+
+            // Если есть оба ребёнка, подбираем минимальное расстояние
+            // между поддеревьями по всем их общим уровням.
+            if (data.left && data.right) {
+                float distance = minDistance;
+
+                const std::size_t commonLevels = std::min(leftResult.right.size(), rightResult.left.size());
+
+                for (std::size_t depth = 0; depth < commonLevels; ++depth) {
+                    const float required = leftResult.right[depth] - rightResult.left[depth] + NODE_GAP;
+
+                    distance = std::max(distance, required);
+                }
+
+                // Зеркально раздвигаем левую и правую ветви.
+                const float leftShift = -distance * 0.5f;
+                const float rightShift = distance * 0.5f;
+
+                shiftSubtree(leftResult.subtree, leftShift);
+                shiftSubtree(rightResult.subtree, rightShift);
+
+                // Корректируем контуры после сдвига.
+                for (float& x: leftResult.left) x += leftShift;
+                for (float& x: leftResult.right) x += leftShift;
+
+                for (float& x: rightResult.left) x += rightShift;
+                for (float& x: rightResult.right) x += rightShift;
+
+                // Родитель находится точно посередине между детьми.
+                data.x = 0.0f;
+
+            } else if (data.left) {
+                // Один левый ребёнок: родитель смещён вправо.
+                shiftSubtree(leftResult.subtree, -singleChildOffset);
+
+                for (float& x: leftResult.left) x -= singleChildOffset;
+                for (float& x: leftResult.right) x -= singleChildOffset;
+
+                data.x = 0.0f;
+
+            } else if (data.right) {
+                // Один правый ребёнок: родитель смещён влево.
+                shiftSubtree(rightResult.subtree, singleChildOffset);
+
+                for (float& x: rightResult.left) x += singleChildOffset;
+                for (float& x: rightResult.right) x += singleChildOffset;
+
+                data.x = 0.0f;
+
+            } else {
+                // Лист.
+                data.x = 0.0f;
+            }
+
+            // Формируем контуры текущего поддерева.
+            result.left.push_back(-halfWidth);
+            result.right.push_back(halfWidth);
+
+            auto mergeContours = [&](const Contours& child) {
+                for (std::size_t depth = 0; depth < child.left.size(); ++depth) {
+                    const std::size_t targetDepth = depth + 1;
+
+                    if (result.left.size() <= targetDepth) {
+                        result.left.push_back(child.left[depth]);
+                        result.right.push_back(child.right[depth]);
+                    } else {
+                        result.left[targetDepth] = std::min(result.left[targetDepth], child.left[depth]);
+
+                        result.right[targetDepth] = std::max(result.right[targetDepth], child.right[depth]);
+                    }
+                }
+            };
+
+            if (data.left) mergeContours(leftResult);
+            if (data.right) mergeContours(rightResult);
+
+            // Сохраняем все узлы поддерева для последующих сдвигов.
+            result.subtree.push_back(node);
+
+            result.subtree.insert(result.subtree.end(), leftResult.subtree.begin(), leftResult.subtree.end());
+
+            result.subtree.insert(result.subtree.end(), rightResult.subtree.begin(), rightResult.subtree.end());
+
+            return result;
+        };
+
+        assignX(root);
+        const float rootX = layout.at(root).x;
+        const float levelHeight = maxNodeHeight + VERTICAL_GAP;
+
+        std::unordered_map<Node*, int> indices;
+        std::unordered_set<Node*> emitted;
+        std::function<void(Node*, int)> emit = [&](Node* node, int depth) {
+            if (node == nullptr || !layout.count(node) || emitted.count(node)) return;
+            emitted.insert(node);
+
+            const LayoutData& data = layout.at(node);
+            TreeVisualizer::VisualNode visual = data.visual;
+            visual.x = data.x - rootX;
+            visual.y = static_cast<float>(depth) * levelHeight;
+
+            const int parentIndex = static_cast<int>(nodes.size());
+            nodes.push_back(std::move(visual));
+            indices[node] = parentIndex;
+
+            if (data.left) {
+                emit(data.left, depth + 1);
+                if (indices.count(data.left)) edges.emplace_back(parentIndex, indices.at(data.left));
+            }
+            if (data.right) {
+                emit(data.right, depth + 1);
+                if (indices.count(data.right)) edges.emplace_back(parentIndex, indices.at(data.right));
+            }
+        };
+
+        emit(root, 0);
+    }
+} //namespace
+
+// -----------------------------------------------------------------
+// B-TREE РАСКЛАДКА
+// -----------------------------------------------------------------
+void TreeVisualizer::BuildBTreeLayout(
+    b& tree, std::vector<VisualNode>& nodes, std::vector<std::pair<int, int> >& edges) {
+    using Node = b::Node;
+    if (tree.root == nullptr) return;
+
+    struct LayoutData {
+        std::vector<float> keyWidths;
+        std::vector<Node*> children;
+        float groupWidth = 0.0f;
+        float x = 0.0f;
+    };
+
+    std::unordered_map<Node*, LayoutData> layout;
+    std::unordered_set<Node*> measuring;
+    std::unordered_set<Node*> measured;
+    float maxGroupWidth = MIN_SQUARE_SIDE;
+    float maxNodeHeight = MIN_SQUARE_SIDE;
+
+    std::function<void(Node*)> measure = [&](Node* node) {
+        if (node == nullptr || measured.count(node) || measuring.count(node)) return;
+        measuring.insert(node);
+
+        LayoutData data;
+        for (int key: node->keys) {
+            TreeVisualizer::VisualNode visual;
+            visual.value = key;
+            visual.label = std::to_string(key);
+            visual.square = true;
+            CalculateSize(visual);
+
+            const float side = std::max(MIN_SQUARE_SIDE, visual.width);
+            data.keyWidths.push_back(side);
+            data.groupWidth += side;
+            maxNodeHeight = std::max(maxNodeHeight, side);
+        }
+
+        if (!data.keyWidths.empty()) {
+            data.groupWidth += static_cast<float>(data.keyWidths.size() - 1) * KEY_GAP;
+        }
+        maxGroupWidth = std::max(maxGroupWidth, data.groupWidth);
+
+        for (Node* child: node->children) {
+            if (child == nullptr || child == node || measuring.count(child)) continue;
+            measure(child);
+            if (layout.count(child) && std::find(data.children.begin(), data.children.end(), child) == data.children.
+                end()) {
+                data.children.push_back(child);
             }
         }
 
-        ApplyTopLevelAngleLimit(nodes, edges, firstNode);
-    }
-} // namespace
+        layout.emplace(node, std::move(data));
+        measuring.erase(node);
+        measured.insert(node);
+    };
+
+    measure(tree.root);
+    if (!layout.count(tree.root)) return;
+
+    const float leafStep = maxGroupWidth + NODE_GAP;
+    float nextLeafX = 0.0f;
+    std::unordered_set<Node*> positioned;
+    std::function<void(Node*)> assignX = [&](Node* node) {
+        if (node == nullptr || !layout.count(node) || positioned.count(node)) return;
+        positioned.insert(node);
+
+        LayoutData& data = layout.at(node);
+        for (Node* child: data.children) assignX(child);
+
+        if (data.children.empty()) {
+            data.x = nextLeafX;
+            nextLeafX += leafStep;
+        } else if (data.children.size() == 1) {
+            data.x = layout.at(data.children.front()).x;
+        } else {
+            data.x = (layout.at(data.children.front()).x + layout.at(data.children.back()).x) * 0.5f;
+        }
+    };
+
+    assignX(tree.root);
+    const float rootX = layout.at(tree.root).x;
+    const float levelHeight = maxNodeHeight + VERTICAL_GAP;
+
+    int nextGroupId = 0;
+    std::unordered_set<Node*> emitted;
+    std::unordered_map<Node*, std::vector<int> > groupIndices;
+
+    std::function<void(Node*, int)> emit = [&](Node* node, int depth) {
+        if (node == nullptr || !layout.count(node) || emitted.count(node)) return;
+        emitted.insert(node);
+
+        const LayoutData& data = layout.at(node);
+        const int groupId = nextGroupId++;
+        std::vector<int>& parentIndices = groupIndices[node];
+        float keyX = data.x - rootX - data.groupWidth * 0.5f;
+
+        for (std::size_t i = 0; i < node->keys.size(); ++i) {
+            TreeVisualizer::VisualNode visual;
+            visual.value = node->keys[i];
+            visual.label = std::to_string(node->keys[i]);
+            visual.square = true;
+            visual.groupId = groupId;
+            CalculateSize(visual);
+
+            const float side = data.keyWidths[i];
+            visual.width = side;
+            visual.height = side;
+            visual.x = keyX + side * 0.5f;
+            visual.y = static_cast<float>(depth) * levelHeight;
+
+            parentIndices.push_back(static_cast<int>(nodes.size()));
+            nodes.push_back(std::move(visual));
+            keyX += side + KEY_GAP;
+        }
+
+        for (std::size_t i = 0; i < data.children.size(); ++i) {
+            Node* child = data.children[i];
+            emit(child, depth + 1);
+
+            const auto childIt = groupIndices.find(child);
+            if (parentIndices.empty() || childIt == groupIndices.end() || childIt->second.empty()) continue;
+
+            const std::size_t parentKey = std::min(i, parentIndices.size() - 1);
+            const int childKey = childIt->second[childIt->second.size() / 2];
+            edges.emplace_back(parentIndices[parentKey], childKey);
+        }
+    };
+
+    emit(tree.root, 0);
+}
 
 // ============================================================
 // ПОИСК УЗЛА
@@ -774,9 +901,9 @@ void TreeVisualizer::Draw(red_black& tree, const char* id, ClickCallback callbac
     std::vector<std::pair<int, int> > edges;
 
     BuildBinaryLayout(tree.root, nodes, edges, [](auto* node) { return node->left; },
-                      [](auto* node) { return node->right; }, [](auto* node) { return node->val; }, [](auto* node) {
-                          return node->color == red_black::red ? 1 : 2;
-                      }, [](auto*) { return -1; }, false);
+                      [](auto* node) { return node->right; }, [](auto* node) { return node->val; },
+                      [](auto* node) { return node->color == red_black::red ? 1 : 2; }, [](auto*) { return -1; },
+                      false);
 
     DrawNodes(nodes, edges, id, callback);
 }
@@ -816,185 +943,9 @@ void TreeVisualizer::Draw(dek& tree, const char* id, ClickCallback callback) {
 // ============================================================
 
 void TreeVisualizer::Draw(b& tree, const char* id, ClickCallback callback) {
-    using Node = b::Node;
-
     std::vector<VisualNode> nodes;
     std::vector<std::pair<int, int> > edges;
 
-    std::unordered_set<Node*> visited;
-    std::unordered_map<Node*, float> subtreeWidths;
-    std::unordered_map<Node*, float> groupCenters;
-    std::unordered_map<Node*, std::vector<int> > groupIndices;
-
-    constexpr float KEY_GAP = 2.0f;
-
-    // --------------------------------------------------------
-    // РАСЧЁТ ШИРИНЫ ПОДДЕРЕВЬЕВ
-    // --------------------------------------------------------
-
-    std::function<float(Node*)> measure = [&](Node* node) ->float {
-        if (node == nullptr || visited.count(node)) return 0.0f;
-
-        visited.insert(node);
-
-        float ownWidth = 0.0f;
-
-        for (int key: node->keys) {
-            VisualNode visual;
-            visual.value = key;
-            visual.label = std::to_string(key);
-            visual.square = true;
-
-            CalculateSize(visual);
-
-            const float side = std::max(48.0f, visual.width);
-            ownWidth += side;
-        }
-
-        if (!node->keys.empty()) {
-            ownWidth += static_cast<float>(node->keys.size() - 1) * KEY_GAP;
-        }
-
-        float childrenWidth = 0.0f;
-
-        for (Node* child: node->children) childrenWidth += measure(child);
-
-        if (node->children.size() > 1) {
-            childrenWidth += static_cast<float>(node->children.size() - 1) * NODE_GAP;
-        }
-
-        const float result = std::max(ownWidth, childrenWidth);
-        subtreeWidths[node] = result;
-
-        return result;
-    };
-
-    measure(tree.root);
-    visited.clear();
-
-    // --------------------------------------------------------
-    // РАЗМЕЩЕНИЕ КЛЮЧЕЙ И ДЕТЕЙ
-    // --------------------------------------------------------
-
-    const std::size_t firstNode = nodes.size();
-    int nextGroupId = 0;
-
-    std::function<void(Node*, float, int)> place = [&](Node* node, float startX, int depth) {
-        if (node == nullptr || visited.count(node)) return;
-
-        visited.insert(node);
-
-        const float totalWidth = subtreeWidths[node];
-
-        float ownWidth = 0.0f;
-        std::vector<float> keyWidths;
-
-        for (int key: node->keys) {
-            VisualNode visual;
-            visual.value = key;
-            visual.label = std::to_string(key);
-            visual.square = true;
-
-            CalculateSize(visual);
-
-            const float side = std::max(48.0f, visual.width);
-            keyWidths.push_back(side);
-            ownWidth += side;
-        }
-
-        if (!node->keys.empty()) {
-            ownWidth += static_cast<float>(node->keys.size() - 1) * KEY_GAP;
-        }
-
-        float childWidth = 0.0f;
-
-        for (Node* child: node->children) childWidth += subtreeWidths[child];
-
-        if (node->children.size() > 1) {
-            childWidth += static_cast<float>(node->children.size() - 1) * NODE_GAP;
-        }
-
-        float childX = startX + (totalWidth - childWidth) * 0.5f;
-
-        for (Node* child: node->children) {
-            place(child, childX, depth + 1);
-            childX += subtreeWidths[child] + NODE_GAP;
-        }
-
-        // Все ключи текущего B-tree Node получают общий groupId.
-        const int groupId = nextGroupId++;
-
-        float keyX = startX + (totalWidth - ownWidth) * 0.5f;
-        std::vector<int> indices;
-
-        for (std::size_t i = 0; i < node->keys.size(); ++i) {
-            VisualNode visual;
-
-            visual.value = node->keys[i];
-            visual.label = std::to_string(node->keys[i]);
-            visual.square = true;
-            visual.groupId = groupId;
-
-            CalculateSize(visual);
-
-            const float side = keyWidths[i];
-
-            visual.width = side;
-            visual.height = side;
-            visual.x = keyX + side * 0.5f;
-            visual.y = static_cast<float>(depth) * LEVEL_HEIGHT;
-
-            indices.push_back(static_cast<int>(nodes.size()));
-            nodes.push_back(visual);
-
-            keyX += side + KEY_GAP;
-        }
-
-        groupIndices[node] = indices;
-
-        if (!indices.empty()) {
-            const float first = nodes[indices.front()].x;
-            const float last = nodes[indices.back()].x;
-            groupCenters[node] = (first + last) * 0.5f;
-        }
-    };
-
-    if (tree.root != nullptr) place(tree.root, 0.0f, 0);
-
-    // --------------------------------------------------------
-    // СВЯЗИ МЕЖДУ УЗЛАМИ B-TREE
-    // --------------------------------------------------------
-
-    std::function<void(Node*)> makeEdges = [&](Node* node) {
-        if (node == nullptr || !groupCenters.count(node)) return;
-
-        for (Node* child: node->children) {
-            if (child == nullptr || !groupCenters.count(child)) continue;
-
-            const std::vector<int>& parentIndices = groupIndices[node];
-            const std::vector<int>& childIndices = groupIndices[child];
-
-            if (parentIndices.empty() || childIndices.empty()) continue;
-
-            const int parentIndex = parentIndices[parentIndices.size() / 2];
-
-            const int childIndex = childIndices[childIndices.size() / 2];
-
-            edges.emplace_back(parentIndex, childIndex);
-            makeEdges(child);
-        }
-    };
-
-    makeEdges(tree.root);
-
-    // Центрируем B-tree относительно холста.
-    if (!nodes.empty() && tree.root != nullptr) {
-        const float totalWidth = subtreeWidths[tree.root];
-
-        for (auto& node: nodes) node.x -= totalWidth * 0.5f;
-    }
-
-    ApplyTopLevelAngleLimit(nodes, edges, firstNode);
-
+    BuildBTreeLayout(tree, nodes, edges);
     DrawNodes(nodes, edges, id, callback);
 }
